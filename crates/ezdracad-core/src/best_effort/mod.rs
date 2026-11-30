@@ -8,11 +8,14 @@
 //! coordinates have physical units, or that it matches the printed appearance.
 //!
 //! Malformed containers, inconsistent record tables and exhausted budgets are
-//! still errors. A single object that does not fit its known layout is skipped
-//! and counted; it does not hide the objects after it.
+//! still errors, and so is a list of pasted objects in a layout the reader
+//! does not know: what follows the drawing cannot be told from damage. A
+//! single object that does not fit its known layout is skipped and counted;
+//! it does not hide the objects after it.
 
 mod curve;
 mod decode;
+pub(crate) mod embedded;
 mod payload;
 mod text;
 mod tree;
@@ -419,6 +422,16 @@ pub enum BestEffortGeometry {
         position: [f64; 3],
         target: [f64; 3],
     },
+    /// An object pasted from another program, such as a picture. `position`
+    /// is its top left corner: the object extends `size[0]` to the right and
+    /// `size[1]` downward. The entry of
+    /// [`BestEffortDrawing::embedded_objects`] with the same `object_id`
+    /// holds what the file keeps of the object itself.
+    EmbeddedObject {
+        object_id: u32,
+        position: [f64; 2],
+        size: [f64; 2],
+    },
 }
 
 impl BestEffortGeometry {
@@ -448,6 +461,7 @@ impl BestEffortGeometry {
             Self::Polygon3D { .. } => "POLYGON_3D",
             Self::Camera { .. } => "CAMERA",
             Self::Light { .. } => "LIGHT",
+            Self::EmbeddedObject { .. } => "EMBEDDED_OBJECT",
         }
     }
 }
@@ -559,6 +573,54 @@ pub struct BestEffortProperty {
     pub lossy: bool,
 }
 
+/// What the file keeps of an object pasted from another program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BestEffortEmbeddedContent {
+    /// The file has no storage for the object. A flat payload never has one.
+    Missing,
+    /// A picture kept as the bytes of a bitmap file.
+    Bitmap(Vec<u8>),
+    /// A picture kept as a metafile; the bytes are the stored stream.
+    Metafile(Vec<u8>),
+    /// A picture kept as an enhanced metafile; the bytes are the stored stream.
+    EnhancedMetafile(Vec<u8>),
+    /// An object only its own program can draw, or a picture whose stream
+    /// is not what its class promises. This reader keeps nothing of it.
+    Other,
+}
+
+/// An object pasted from another program, as the list after the drawing and
+/// the storage `Embedding <item_number>` of the compound file describe it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BestEffortEmbeddedObject {
+    /// Number an `EmbeddedObject` entity of the drawing repeats.
+    pub object_id: u32,
+    /// Number in the name of the storage that holds the object.
+    pub item_number: u32,
+    /// Top left corner in stored coordinates.
+    pub position: [f64; 2],
+    /// Width and height in stored coordinates, downward from `position`.
+    pub size: [f64; 2],
+    /// Drawn size per natural size of the object, along x and y.
+    pub scale: [f64; 2],
+    /// Natural width and height in hundredths of a millimetre. Both are zero
+    /// when the object states none.
+    pub natural_size: [u32; 2],
+    /// Left, top, right and bottom of the object in the view that saved the
+    /// drawing; they depend on how that view was zoomed.
+    pub view_rectangle: [i32; 4],
+    /// Aspect the object is drawn in: 1 its content, 4 an icon.
+    pub draw_aspect_raw: u32,
+    pub advise_aspect_raw: u32,
+    pub moniker_raw: u16,
+    pub marker_raw: u16,
+    /// Class identifier of the storage, empty without a storage.
+    pub class_id: String,
+    /// Name its program gives the kind of object, empty when none is stored.
+    pub class_name: String,
+    pub content: BestEffortEmbeddedContent,
+}
+
 /// A note about one object or table. `tag_raw` is absent for table notes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BestEffortDiagnostic {
@@ -620,6 +682,8 @@ pub struct BestEffortDrawing {
     pub entities: Vec<BestEffortEntity>,
     /// Properties of every table, in file order.
     pub properties: Vec<BestEffortProperty>,
+    /// Objects pasted from other programs, in the order of their list.
+    pub embedded_objects: Vec<BestEffortEmbeddedObject>,
     pub report: BestEffortReport,
 }
 
@@ -631,7 +695,12 @@ pub fn read_best_effort(
     limits: &BestEffortLimits,
 ) -> Result<BestEffortDrawing> {
     let carrier = payload::open(data, parse_limits)?;
-    decode::drawing(&carrier, parse_limits, limits)
+    let mut drawing = decode::drawing(&carrier, parse_limits, limits)?;
+    // A flat payload is the whole input: there is no storage beside it.
+    if carrier.format != DracadFormat::Mpx {
+        embedded::attach(data, parse_limits, &mut drawing.embedded_objects)?;
+    }
+    Ok(drawing)
 }
 
 /// Read a regular file with the same size limits as [`crate::inspect_file`].

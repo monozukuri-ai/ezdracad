@@ -122,6 +122,7 @@ object of the model and the number of its sheet otherwise; see
 | `VIEWPORT` | `flags`, `paper_point`, `model_point`, `scale`, `rotation_degrees`, `center`, `half_size` | |
 | `POLYGON_3D` | `hole_count` | Boundary polylines in space |
 | `CAMERA`, `LIGHT` | `position`, `target`, three coordinates each | |
+| `EMBEDDED_OBJECT` | `object_id`, `position`, `size` | |
 
 A `POINT` is a marker of a fixed size on the screen. `point_type` names its
 shape: 1 a dot, 2 a cross, 3 a diagonal cross, 4 a circle, 5 a square, 6 a
@@ -269,6 +270,54 @@ its lower left corner and `size` the drawn width and height in drawing units.
 An `EXTERNAL_REFERENCE` names another drawing: with `symbol=False` a whole
 drawing laid under this one, with `symbol=True` a part placed like a block
 reference. The file contents are not part of the drawing and are not read.
+
+### Pasted objects
+
+A drawing can hold objects pasted from other programs: a picture from the
+clipboard, a table of a spreadsheet. An `EMBEDDED_OBJECT` is the place of one.
+`position` is its **upper** left corner and `size` its width and height in
+drawing units, so it covers `size[0]` to the right of `position` and `size[1]`
+below it. Its layer and its place in the drawing order are those of the entity.
+
+`drawing.embedded_objects` lists what the file keeps of each object, and
+`drawing.embedded_object(object_id)` returns the one an entity names:
+
+| Field | Meaning |
+| --- | --- |
+| `object_id` | Number the `EMBEDDED_OBJECT` entity repeats |
+| `item_number` | Number of the storage `Embedding <item_number>` in the compound file |
+| `position`, `size` | The same rectangle as the entity |
+| `scale` | Drawn size per natural size of the object, along x and y |
+| `natural_size` | Natural width and height in hundredths of a millimetre; zeros when the object states none |
+| `view_rectangle` | Left, top, right and bottom in the view that saved the drawing; they depend on its zoom |
+| `draw_aspect` | 1 for the content of the object, 4 for an icon |
+| `class_id`, `class_name` | Class identifier of the storage and the name its program gives the kind of object |
+| `content`, `data` | What the file keeps, see below |
+
+`content` is one of:
+
+| `content` | `data` |
+| --- | --- |
+| `bitmap` | The bytes of a bitmap file: a picture pasted as a bitmap |
+| `metafile`, `enhanced_metafile` | The stored stream of a picture pasted as a metafile |
+| `other` | `None`: an object only its own program can draw |
+| `missing` | `None`: the file has no storage for the object, as in a flat payload |
+
+```python
+for entity in drawing.walk():
+    if entity.type == "EMBEDDED_OBJECT":
+        item = drawing.embedded_object(entity.data["object_id"])
+        if item is not None and item.content == "bitmap":
+            left, top = entity.data["position"]
+            width, height = entity.data["size"]
+            place(item.data, left, top - height, width, height)
+```
+
+A drawing ends with the number of its pasted objects and a list of them. A
+list in any other layout than the one this reader knows is an error: nothing
+else tells it from damage. `to_dict()` gives the length of `data` in place of
+the bytes. The bitmap and metafile pictures are read from MPZ files in the
+older record layout; the same layout is accepted in the other inputs.
 
 ### Sheets
 

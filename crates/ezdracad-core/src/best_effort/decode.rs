@@ -9,6 +9,7 @@ use crate::preflight::invalid;
 use crate::{ParseLimits, Result};
 
 use super::curve::{self, CurveKind};
+use super::embedded;
 use super::payload::{self, Carrier, Header, TableSpec};
 use super::tree::{self, Layout, Node, TreeIssues};
 use super::{
@@ -43,6 +44,7 @@ const DIMENSION: u8 = 26;
 const LEADER: u8 = 27;
 const VIEWPORT: u8 = 29;
 const LAYOUT: u8 = 30;
+const EMBEDDED_OBJECT: u8 = 32;
 const PACKAGE: u8 = 48;
 const CAMERA: u8 = 49;
 const LIGHT: u8 = 50;
@@ -154,6 +156,21 @@ fn sight(node: &Node<'_>) -> Decoded {
         BestEffortGeometry::Light { position, target }
     };
     Ok((geometry, Vec::new()))
+}
+
+/// An object pasted from another program: its rectangle, and the number its
+/// entry in the list after the drawing repeats.
+fn embedded_object(node: &Node<'_>) -> Decoded {
+    const NUMBER: &str = "pasted object has a non-finite field";
+    let body = node.body();
+    Ok((
+        BestEffortGeometry::EmbeddedObject {
+            object_id: long(body, 32),
+            position: point(body, 0).ok_or(NUMBER)?,
+            size: point(body, 16).ok_or(NUMBER)?,
+        },
+        Vec::new(),
+    ))
 }
 
 fn short(bytes: &[u8], at: usize) -> u16 {
@@ -409,6 +426,7 @@ impl Reader<'_> {
             CAMERA | LIGHT => sight(node),
             LAYOUT => self.layout(node),
             VIEWPORT => viewport(node),
+            EMBEDDED_OBJECT => embedded_object(node),
             POLYLINE | POLYLINE_3D => self.polyline(node, table, base)?,
             EXTENDED_POLYGON => self.extended_polygon(node, table, base)?,
             HATCH => self.hatch(node, table),
@@ -1368,6 +1386,12 @@ pub(crate) fn drawing(
     reader.report.orphan_records = issues.orphan_records;
     reader.report.clamped_spans = issues.clamped_spans;
 
+    let embedded_objects = match header.pasted {
+        None => Vec::new(),
+        // `parse_header` established that the list starts inside the payload.
+        Some((count, start)) => embedded::entries(&bytes[start as usize..], count)?,
+    };
+
     let tables = tables(bytes, &header, tail);
     if tables.is_none() {
         reader.note(
@@ -1398,6 +1422,7 @@ pub(crate) fn drawing(
         blocks,
         entities,
         properties: reader.properties,
+        embedded_objects,
         report: reader.report,
     })
 }

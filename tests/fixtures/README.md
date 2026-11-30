@@ -14,7 +14,10 @@ of a kind it does not decode, and one that does not fit its layout.
 `best-effort25u` holds the same content in the Unicode record layout.
 `best-effort1` is a small drawing in the form of the first releases: shorter
 style tables, leftover bytes wherever nothing is stored, and a compound file
-without a class identifier.
+without a class identifier. `best-effort-pasted6` is a drawing with three
+objects pasted from other programs: an authored bitmap picture, an empty
+metafile picture and a sheet of an invented program, each in a storage of the
+compound file, next to one storage that the drawing no longer lists.
 
 Construction code lives in `scripts/make_*_fixture.py` and
 `scripts/make_mps_fixtures.py`. MPX/MPS generators support `--check` to compare

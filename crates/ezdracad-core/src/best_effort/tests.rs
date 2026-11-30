@@ -2201,3 +2201,325 @@ fn long_strings_run_over_records_of_48_bytes_in_both_layouts() {
         assert_eq!(text_of(&drawing.entities[0]).text, value);
     }
 }
+
+/// One entry of the list of pasted objects, without its class tag: the
+/// rectangle is the top left corner, the width and the height.
+fn pasted_entry(item: u32, object: u32, rectangle: [f64; 4]) -> Vec<u8> {
+    let mut entry = vec![0u8; 96];
+    entry[0..4].copy_from_slice(&256u32.to_le_bytes());
+    entry[4..8].copy_from_slice(&item.to_le_bytes());
+    entry[14..18].copy_from_slice(&1u32.to_le_bytes());
+    let own = &mut entry[18..];
+    own[0..2].copy_from_slice(&0x5501u16.to_le_bytes());
+    for (index, value) in [12u32, 34, 112, 84, 5080, 2540, object].iter().enumerate() {
+        own[2 + index * 4..6 + index * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    own[30..62].copy_from_slice(&floats(&rectangle));
+    own[62..78].copy_from_slice(&floats(&[0.5, 0.25]));
+    entry
+}
+
+/// `payload` with the list of `entries` after it and their number before it.
+fn with_pasted(mut payload: Vec<u8>, entries: &[Vec<u8>]) -> Vec<u8> {
+    let count = payload.len() - 4;
+    payload[count..].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (index, entry) in entries.iter().enumerate() {
+        if index == 0 {
+            payload.extend_from_slice(&[0xff, 0xff, 0, 0, 9, 0]);
+            payload.extend_from_slice(b"CRectItem");
+        } else {
+            payload.extend_from_slice(&[0x01, 0x80]);
+        }
+        payload.extend_from_slice(entry);
+    }
+    payload
+}
+
+/// The record of a pasted object: its rectangle and the number of its entry.
+fn pasted_record(shape: Shape, object: u32, rectangle: [f64; 4]) -> Vec<Record> {
+    let mut body = floats(&rectangle);
+    body.extend_from_slice(&object.to_le_bytes());
+    vec![shape.object(32, 1, &body)]
+}
+
+/// An authored bitmap file header with `extra` bytes after it.
+fn bitmap_file(extra: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; 54 + extra];
+    bytes[..2].copy_from_slice(b"BM");
+    bytes[2..6].copy_from_slice(&((54 + extra) as u32).to_le_bytes());
+    bytes[10] = 54;
+    bytes[14] = 40;
+    bytes
+}
+
+/// The stream that names the kind of a pasted object.
+fn class_stream(name: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 28];
+    bytes.extend_from_slice(&(name.len() as u32 + 1).to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.push(0);
+    bytes
+}
+
+const BITMAP_CLASS: &str = "00000316-0000-0000-c000-000000000046";
+const METAFILE_CLASS: &str = "00000315-0000-0000-c000-000000000046";
+const SHEET_CLASS: &str = "5e2f3a10-9b1c-4c1e-8a44-0123456789ab";
+
+/// Storage of a pasted object: number, class, name of its kind, and one
+/// stream with its data.
+type Stored<'a> = (u32, &'a str, &'a [u8], &'a str, &'a [u8]);
+
+/// A drawing container with one storage per entry of `storages`.
+fn pasted_compound(payload: &[u8], storages: &[Stored<'_>]) -> Vec<u8> {
+    let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    compound
+        .set_storage_clsid("/", crate::DRACAD_CLSID.parse().unwrap())
+        .unwrap();
+    compound
+        .create_stream("/Contents")
+        .unwrap()
+        .write_all(payload)
+        .unwrap();
+    for (number, class, name, stream, data) in storages {
+        let storage = format!("/Embedding {number}");
+        compound.create_storage(&storage).unwrap();
+        compound
+            .set_storage_clsid(&storage, class.parse().unwrap())
+            .unwrap();
+        compound
+            .create_stream(format!("{storage}/\u{1}CompObj"))
+            .unwrap()
+            .write_all(&class_stream(name))
+            .unwrap();
+        compound
+            .create_stream(format!("{storage}/{stream}"))
+            .unwrap()
+            .write_all(data)
+            .unwrap();
+    }
+    compound.flush().unwrap();
+    compound.into_inner().into_inner()
+}
+
+fn pasted_payload(shape: Shape, marker: u16) -> Vec<u8> {
+    let records = [
+        shape.line(2, [0.0, 0.0], [1.0, 1.0]),
+        pasted_record(shape, 3, [10.0, 90.0, 40.0, 20.0]),
+        pasted_record(shape, 1, [60.0, 90.0, 30.0, 30.0]),
+        pasted_record(shape, 4, [10.0, 50.0, 8.0, 6.0]),
+        pasted_record(shape, 6, [30.0, 50.0, 8.0, 6.0]),
+        pasted_record(shape, 7, [50.0, 50.0, 8.0, 6.0]),
+    ];
+    let payload = build(&Parts {
+        marker,
+        wide: shape.wide,
+        records: records.into_iter().flatten().collect(),
+        ..Parts::default()
+    });
+    with_pasted(
+        payload,
+        &[
+            pasted_entry(2, 1, [60.0, 90.0, 30.0, 30.0]),
+            pasted_entry(5, 3, [10.0, 90.0, 40.0, 20.0]),
+            pasted_entry(8, 4, [10.0, 50.0, 8.0, 6.0]),
+            pasted_entry(11, 6, [30.0, 50.0, 8.0, 6.0]),
+            pasted_entry(12, 7, [50.0, 50.0, 8.0, 6.0]),
+        ],
+    )
+}
+
+#[test]
+fn pasted_objects_are_read_with_what_their_storages_hold() {
+    let picture = bitmap_file(5000);
+    for (shape, marker) in [(NARROW, 6), (WIDE, 25)] {
+        let payload = pasted_payload(shape, marker);
+        let file = pasted_compound(
+            &payload,
+            &[
+                // Item 9 is left over from an object that is no longer listed.
+                (
+                    9,
+                    METAFILE_CLASS,
+                    b"Picture (Metafile)",
+                    "CONTENTS",
+                    &[0xd7; 22],
+                ),
+                (
+                    2,
+                    BITMAP_CLASS,
+                    b"Picture (Device Independent Bitmap)",
+                    "CONTENTS",
+                    &picture,
+                ),
+                (5, SHEET_CLASS, b"Example Sheet", "Workbook", b"cells"),
+                (
+                    8,
+                    METAFILE_CLASS,
+                    b"Picture (Metafile)",
+                    "CONTENTS",
+                    &[0xd7; 22],
+                ),
+                // A bitmap picture whose stream is not a bitmap file.
+                (
+                    11,
+                    BITMAP_CLASS,
+                    b"Picture (Device Independent Bitmap)",
+                    "CONTENTS",
+                    b"BM?",
+                ),
+            ],
+        );
+        let drawing = read_bytes(&file).unwrap();
+        assert_eq!(drawing.format, DracadFormat::Mpz);
+        assert!(!drawing.report.lossy());
+        assert_eq!(
+            drawing.report.decoded_counts.get("EMBEDDED_OBJECT"),
+            Some(&5)
+        );
+        assert_eq!(drawing.entities.len(), 6);
+        let entity = &drawing.entities[1];
+        assert_eq!(entity.kind(), "EMBEDDED_OBJECT");
+        assert_eq!(
+            entity.geometry,
+            BestEffortGeometry::EmbeddedObject {
+                object_id: 3,
+                position: [10.0, 90.0],
+                size: [40.0, 20.0],
+            }
+        );
+        assert_eq!((entity.attributes.layer, entity.attributes.color), (3, 7));
+
+        let objects = &drawing.embedded_objects;
+        assert_eq!(
+            objects
+                .iter()
+                .map(|object| (object.object_id, object.item_number))
+                .collect::<Vec<_>>(),
+            [(1, 2), (3, 5), (4, 8), (6, 11), (7, 12)]
+        );
+        let first = &objects[0];
+        assert_eq!(first.position, [60.0, 90.0]);
+        assert_eq!(first.size, [30.0, 30.0]);
+        assert_eq!(first.scale, [0.5, 0.25]);
+        assert_eq!(first.natural_size, [5080, 2540]);
+        assert_eq!(first.view_rectangle, [12, 34, 112, 84]);
+        assert_eq!(
+            (
+                first.draw_aspect_raw,
+                first.advise_aspect_raw,
+                first.moniker_raw,
+                first.marker_raw
+            ),
+            (1, 0, 0, 0x5501)
+        );
+        assert_eq!(first.class_id, BITMAP_CLASS);
+        assert_eq!(first.class_name, "Picture (Device Independent Bitmap)");
+        assert_eq!(
+            first.content,
+            BestEffortEmbeddedContent::Bitmap(picture.clone())
+        );
+        // An object of another program: its class is kept, its data is not.
+        assert_eq!(objects[1].class_id, SHEET_CLASS);
+        assert_eq!(objects[1].class_name, "Example Sheet");
+        assert_eq!(objects[1].content, BestEffortEmbeddedContent::Other);
+        assert_eq!(
+            objects[2].content,
+            BestEffortEmbeddedContent::Metafile(vec![0xd7; 22])
+        );
+        assert_eq!(objects[3].content, BestEffortEmbeddedContent::Other);
+        // Item 12 has no storage.
+        assert_eq!(objects[4].content, BestEffortEmbeddedContent::Missing);
+        assert_eq!(
+            (objects[4].class_id.as_str(), objects[4].class_name.as_str()),
+            ("", "")
+        );
+    }
+}
+
+#[test]
+fn a_flat_payload_lists_pasted_objects_without_their_data() {
+    let drawing = read_bytes(&pasted_payload(NARROW, 6)).unwrap();
+    assert_eq!(drawing.format, DracadFormat::Mpx);
+    assert_eq!(drawing.embedded_objects.len(), 5);
+    assert!(drawing
+        .embedded_objects
+        .iter()
+        .all(|object| object.content == BestEffortEmbeddedContent::Missing));
+    // A drawing without pasted objects has an empty list.
+    let plain = read(NARROW, 6, vec![NARROW.line(2, [0.0, 0.0], [1.0, 1.0])]);
+    assert!(plain.embedded_objects.is_empty());
+}
+
+#[test]
+fn a_list_of_pasted_objects_in_another_layout_is_an_error() {
+    let good = pasted_payload(NARROW, 6);
+    assert!(read_bytes(&good).is_ok());
+    let list = good.len() - (15 + 96 + 4 * 98);
+    // Cut short, or longer than its entries.
+    for bytes in [
+        &good[..good.len() - 1],
+        &[&good[..], &[0u8][..]].concat()[..],
+    ] {
+        assert!(matches!(
+            read_bytes(bytes),
+            Err(DracadError::InvalidFormat(message)) if message.contains("pasted objects")
+        ));
+    }
+    // A class of another name, a later entry with a tag of its own, and
+    // another kind of object.
+    for (at, value) in [(list + 6, b'D'), (list + 15 + 96, 0x02), (list + 15, 1)] {
+        let mut bytes = good.clone();
+        bytes[at] = value;
+        assert!(matches!(
+            read_bytes(&bytes),
+            Err(DracadError::UnsupportedFeature(message)) if message.contains("pasted object")
+        ));
+    }
+    // A placement that is not a number.
+    let mut bytes = good.clone();
+    bytes[list + 15 + 18 + 30..list + 15 + 18 + 38].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert!(matches!(
+        read_bytes(&bytes),
+        Err(DracadError::InvalidFormat(_))
+    ));
+    // Bytes after a count of zero belong to nothing, and neither does an end
+    // inside the record table.
+    let mut plain = build(&Parts {
+        marker: 6,
+        records: NARROW.line(2, [0.0, 0.0], [1.0, 1.0]),
+        ..Parts::default()
+    });
+    plain.push(0);
+    let mut early = good.clone();
+    early[0x50..0x54].copy_from_slice(&8192u32.to_le_bytes());
+    for bytes in [plain, early] {
+        assert!(matches!(
+            read_bytes(&bytes),
+            Err(DracadError::InvalidFormat(message)) if message.contains("declared payload end")
+        ));
+    }
+}
+
+#[test]
+fn a_pasted_object_with_a_damaged_record_is_counted() {
+    let mut record = pasted_record(NARROW, 1, [60.0, 90.0, 30.0, 30.0]);
+    record[0][16 + 16..16 + 24].copy_from_slice(&f64::INFINITY.to_le_bytes());
+    let payload = build(&Parts {
+        marker: 6,
+        records: [record, NARROW.line(2, [0.0, 0.0], [1.0, 1.0])]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..Parts::default()
+    });
+    let payload = with_pasted(payload, &[pasted_entry(2, 1, [60.0, 90.0, 30.0, 30.0])]);
+    let drawing = read_bytes(&payload).unwrap();
+    assert_eq!(kinds(&drawing.entities), ["LINE"]);
+    assert_eq!(
+        drawing.report.failed_counts.iter().collect::<Vec<_>>(),
+        [(&32, &1)]
+    );
+    assert_eq!(codes(&drawing), ["object_layout_mismatch"]);
+    // The list is still read: it is what holds the object.
+    assert_eq!(drawing.embedded_objects.len(), 1);
+}

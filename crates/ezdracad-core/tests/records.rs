@@ -317,3 +317,26 @@ fn low_level_contents_are_not_mpx_file_support() {
         Err(DracadError::UnsupportedFormat(_) | DracadError::InvalidFormat(_))
     ));
 }
+
+#[test]
+fn pasted_objects_are_an_unqualified_feature_not_damage() {
+    // The drawing ends with the number of its pasted objects and their list.
+    let mut data = CONTENTS.to_vec();
+    let count = data.len() - 4;
+    put(&mut data, count, 1);
+    data.extend_from_slice(&[0xff, 0xff, 0, 0, 9, 0]);
+    data.extend_from_slice(b"CRectItem");
+    let mut entry = [0u8; 96];
+    entry[1] = 1;
+    data.extend_from_slice(&entry);
+    assert!(matches!(
+        scan_contents(&data, &ParseLimits::default()),
+        Err(DracadError::UnsupportedFeature(message)) if message.contains("pasted")
+    ));
+    // One more byte and what follows the drawing is no such list.
+    data.push(0);
+    assert!(matches!(
+        scan_contents(&data, &ParseLimits::default()),
+        Err(DracadError::InvalidFormat(_))
+    ));
+}

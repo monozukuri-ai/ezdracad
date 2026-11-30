@@ -125,6 +125,23 @@ fn parse_header_with_basis(
     let payload_end = match basis {
         PayloadEndBasis::DeclaredField => {
             if raw_end.checked_add(4) != Some(bytes.len() as u64) {
+                // A drawing ends with the number of the objects pasted from
+                // other programs; a list of them follows any number but zero.
+                let pasted = raw_end >= end
+                    && raw_end
+                        .checked_add(4)
+                        .and_then(|list| bytes.get(list as usize..))
+                        .is_some_and(|list| {
+                            crate::best_effort::embedded::is_list(
+                                list,
+                                word(bytes, raw_end as usize),
+                            )
+                        });
+                if pasted {
+                    return Err(DracadError::UnsupportedFeature(
+                        "the drawing holds objects pasted from other programs, which this reader does not qualify".into(),
+                    ));
+                }
                 return Err(invalid("declared payload end differs from Contents length"));
             }
             raw_end

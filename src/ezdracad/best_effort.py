@@ -31,6 +31,7 @@ __all__ = [
     "DRAWING_PROPERTY_SET",
     "Diagnostic",
     "Drawing",
+    "EmbeddedObject",
     "Entity",
     "Layer",
     "LineType",
@@ -318,6 +319,55 @@ class Report:
 
 
 @dataclass(frozen=True)
+class EmbeddedObject:
+    """An object pasted from another program, such as a picture.
+
+    An ``EMBEDDED_OBJECT`` entity of the drawing repeats ``object_id``; its
+    layer and place in the drawing order are the entity's. ``position`` is the
+    top left corner in stored coordinates: the object extends ``size[0]`` to
+    the right and ``size[1]`` downward.
+
+    ``content`` says what the file keeps of the object: ``"bitmap"`` with the
+    bytes of a bitmap file in ``data``; ``"metafile"`` or
+    ``"enhanced_metafile"`` with the stored stream in ``data``; ``"other"``
+    for an object only its own program can draw; ``"missing"`` when the file
+    has no storage for it.
+    """
+
+    object_id: int
+    #: Number in the name of the storage ``Embedding <item_number>``.
+    item_number: int
+    position: tuple[float, float]
+    size: tuple[float, float]
+    #: Drawn size per natural size of the object, along x and y.
+    scale: tuple[float, float]
+    #: Natural width and height in hundredths of a millimetre; zeros when the
+    #: object states none.
+    natural_size: tuple[int, int]
+    #: Left, top, right and bottom in the view that saved the drawing.
+    view_rectangle: tuple[int, int, int, int]
+    #: Aspect the object is drawn in: 1 its content, 4 an icon.
+    draw_aspect: int
+    advise_aspect: int
+    moniker: int
+    marker: int
+    #: Class identifier of the storage, ``""`` without a storage.
+    class_id: str
+    #: Name its program gives the kind of object, ``""`` when none is stored.
+    class_name: str
+    content: str
+    data: bytes | None
+
+    def to_dict(self) -> dict:
+        row = {field.name: getattr(self, field.name) for field in fields(self)}
+        for name in ("position", "size", "scale", "natural_size", "view_rectangle"):
+            row[name] = list(row[name])
+        # A picture can be megabytes: its size stands in for the bytes.
+        row["data"] = None if self.data is None else len(self.data)
+        return row
+
+
+@dataclass(frozen=True)
 class Drawing:
     """A best-effort view of one drawing.
 
@@ -340,6 +390,8 @@ class Drawing:
     entities: tuple[Entity, ...]
     report: Report
     properties: tuple[Property, ...] = ()
+    #: Objects pasted from other programs, in the order of their list.
+    embedded_objects: tuple[EmbeddedObject, ...] = ()
 
     def walk(self) -> Iterator[Entity]:
         """Every entity of the drawing's own table, parents before members."""
@@ -359,6 +411,13 @@ class Drawing:
         for block in self.blocks:
             if name in (block.name, block.name_bytes):
                 return block
+        return None
+
+    def embedded_object(self, object_id: int) -> EmbeddedObject | None:
+        """The pasted object an ``EMBEDDED_OBJECT`` entity names, or ``None``."""
+        for item in self.embedded_objects:
+            if item.object_id == object_id:
+                return item
         return None
 
     def to_dict(self, *, include_entities: bool = True) -> dict:
@@ -404,6 +463,7 @@ class Drawing:
             "widths": [
                 {"index": item.index, "width": item.width} for item in self.widths
             ],
+            "embedded_objects": [item.to_dict() for item in self.embedded_objects],
             "report": self.report.to_dict(),
         }
         if include_entities:
@@ -478,6 +538,15 @@ def _drawing(row: dict) -> Drawing:
             erased_objects=report["erased_objects"],
         ),
         properties=tuple(Property(**item) for item in row["properties"]),
+        embedded_objects=tuple(
+            EmbeddedObject(
+                **{
+                    name: tuple(value) if isinstance(value, list) else value
+                    for name, value in item.items()
+                }
+            )
+            for item in row["embedded_objects"]
+        ),
     )
 
 

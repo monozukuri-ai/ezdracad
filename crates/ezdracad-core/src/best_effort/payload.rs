@@ -54,6 +54,9 @@ pub(crate) struct Header {
     pub tables: Option<TableSpecs>,
     pub tail_start: u64,
     pub block_start: u64,
+    /// Number of the objects pasted from other programs and the offset of
+    /// their list, when the drawing holds any.
+    pub pasted: Option<(u64, u64)>,
 }
 
 pub(crate) struct BlockRange {
@@ -175,12 +178,22 @@ pub(crate) fn parse_header(
         .find(|layout| record_count.checked_mul(layout.record as u64) == Some(end - start))
         .ok_or_else(|| invalid("record count/stride/end relation is inconsistent"))?;
     let declared_end = field(0x50)?;
-    let payload_end = if declared_end == 0 && format == DracadFormat::Mpx {
-        length
-    } else if declared_end.checked_add(4) == Some(length) {
-        declared_end
+    // The drawing ends with the number of the objects pasted from other
+    // programs. Nothing follows a zero; a list of the objects follows any
+    // other number.
+    let (payload_end, pasted) = if declared_end == 0 && format == DracadFormat::Mpx {
+        (length, None)
     } else {
-        return Err(invalid("declared payload end differs from payload length"));
+        let count = declared_end
+            .checked_add(4)
+            .filter(|list| declared_end >= end && *list <= length)
+            .and_then(|_| word(bytes, declared_end as usize))
+            .filter(|count| *count != 0 || declared_end + 4 == length)
+            .ok_or_else(|| invalid("declared payload end differs from payload length"))?;
+        (
+            declared_end,
+            (count != 0).then_some((count, declared_end + 4)),
+        )
     };
     let mut sections = [0; 7];
     for (index, value) in sections.iter_mut().enumerate() {
@@ -202,6 +215,7 @@ pub(crate) fn parse_header(
         tables: table_specs(&sections, layout),
         tail_start: sections[6],
         block_start,
+        pasted,
     })
 }
 

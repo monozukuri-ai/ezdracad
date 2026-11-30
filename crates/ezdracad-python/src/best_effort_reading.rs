@@ -1,7 +1,8 @@
 //! Conversion of a best-effort drawing to Python rows; all decoding is in Rust.
 use super::{limits, python_error, LimitValues};
 use ezdracad_core::{
-    BestEffortDrawing, BestEffortEntity, BestEffortGeometry, BestEffortLimits, BestEffortTable,
+    BestEffortDrawing, BestEffortEmbeddedContent, BestEffortEntity, BestEffortGeometry,
+    BestEffortLimits, BestEffortTable,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -415,6 +416,15 @@ fn geometry_row<'py>(
             row.set_item("position", position)?;
             row.set_item("target", target)?;
         }
+        BestEffortGeometry::EmbeddedObject {
+            object_id,
+            position,
+            size,
+        } => {
+            row.set_item("object_id", object_id)?;
+            row.set_item("position", position)?;
+            row.set_item("size", size)?;
+        }
     }
     Ok(row)
 }
@@ -539,6 +549,34 @@ fn drawing_row<'py>(py: Python<'py>, drawing: &BestEffortDrawing) -> PyResult<Bo
         properties.append(value)?;
     }
     row.set_item("properties", properties)?;
+    let embedded = PyList::empty(py);
+    for object in &drawing.embedded_objects {
+        let value = PyDict::new(py);
+        value.set_item("object_id", object.object_id)?;
+        value.set_item("item_number", object.item_number)?;
+        value.set_item("position", object.position)?;
+        value.set_item("size", object.size)?;
+        value.set_item("scale", object.scale)?;
+        value.set_item("natural_size", object.natural_size)?;
+        value.set_item("view_rectangle", object.view_rectangle)?;
+        value.set_item("draw_aspect", object.draw_aspect_raw)?;
+        value.set_item("advise_aspect", object.advise_aspect_raw)?;
+        value.set_item("moniker", object.moniker_raw)?;
+        value.set_item("marker", object.marker_raw)?;
+        value.set_item("class_id", &object.class_id)?;
+        value.set_item("class_name", &object.class_name)?;
+        let (kind, data) = match &object.content {
+            BestEffortEmbeddedContent::Missing => ("missing", None),
+            BestEffortEmbeddedContent::Bitmap(data) => ("bitmap", Some(data)),
+            BestEffortEmbeddedContent::Metafile(data) => ("metafile", Some(data)),
+            BestEffortEmbeddedContent::EnhancedMetafile(data) => ("enhanced_metafile", Some(data)),
+            BestEffortEmbeddedContent::Other => ("other", None),
+        };
+        value.set_item("content", kind)?;
+        value.set_item("data", data.map(|data| PyBytes::new(py, data)))?;
+        embedded.append(value)?;
+    }
+    row.set_item("embedded_objects", embedded)?;
     let report = PyDict::new(py);
     report.set_item("lossy", drawing.report.lossy())?;
     report.set_item("decoded_counts", &drawing.report.decoded_counts)?;

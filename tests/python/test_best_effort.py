@@ -16,6 +16,8 @@ MPZ = FIXTURES / "best-effort8.cfb"
 PAYLOAD = FIXTURES / "best-effort8.bin"
 MPUW = FIXTURES / "best-effort25u.mpuw"
 EARLY = FIXTURES / "best-effort1.cfb"
+PASTED = FIXTURES / "best-effort-pasted6.cfb"
+PASTED_PAYLOAD = FIXTURES / "best-effort-pasted6.bin"
 TYPES = [
     "LINE",
     "CIRCLE",
@@ -565,6 +567,98 @@ def test_carriers_are_identified_by_content():
         ez.readfile(MPUW)
 
 
+def test_pasted_objects_come_with_what_the_file_keeps_of_them():
+    drawing = best_effort.readfile(PASTED)
+    assert (drawing.format, drawing.marker) == ("mpz", 6)
+    assert not drawing.report.lossy
+    assert [entity.type for entity in drawing.entities] == [
+        "LINE",
+        "EMBEDDED_OBJECT",
+        "TEXT",
+        "EMBEDDED_OBJECT",
+        "EMBEDDED_OBJECT",
+        "LINE",
+    ]
+    assert drawing.report.decoded_counts["EMBEDDED_OBJECT"] == 3
+    entity = drawing.entities[1]
+    width, height = 400 / 96 * 25.4 * 0.5, 300 / 96 * 25.4 * 0.5
+    assert entity.data == {
+        "object_id": 1,
+        "position": [20.0, 250.0],
+        "size": [width, height],
+    }
+    assert (entity.layer, entity.color, entity.tag) == (5, 2, 32)
+
+    picture, sheet, metafile = drawing.embedded_objects
+    assert picture is drawing.embedded_object(1)
+    assert drawing.embedded_object(3) is None
+    assert (picture.object_id, picture.item_number) == (1, 2)
+    assert picture.position == (20.0, 250.0) and picture.size == (width, height)
+    assert picture.scale == (0.5, 0.5)
+    # The picture is 400 by 300 pixels at 96 dots per inch.
+    assert picture.natural_size == (10583, 7938)
+    assert picture.view_rectangle == (20, 47, 73, 87)
+    assert (picture.draw_aspect, picture.advise_aspect, picture.moniker) == (1, 0, 0)
+    assert picture.marker == 0x5501
+    assert picture.class_id == "00000316-0000-0000-c000-000000000046"
+    assert picture.class_name == "Picture (Device Independent Bitmap)"
+    assert picture.content == "bitmap"
+    assert picture.data[:2] == b"BM" and len(picture.data) == 15662
+    assert int.from_bytes(picture.data[18:22], "little") == 400
+
+    assert (sheet.object_id, sheet.item_number) == (2, 3)
+    assert (sheet.class_name, sheet.content, sheet.data) == (
+        "Example Sheet",
+        "other",
+        None,
+    )
+    assert (metafile.object_id, metafile.item_number) == (4, 6)
+    assert metafile.class_name == "Picture (Metafile)"
+    assert metafile.content == "metafile" and len(metafile.data) == 22
+    # The storage no entry of the list names is not reported.
+    assert {item.item_number for item in drawing.embedded_objects} == {2, 3, 6}
+
+    row = json.loads(json.dumps(drawing.to_dict(), allow_nan=False))
+    assert [item["content"] for item in row["embedded_objects"]] == [
+        "bitmap",
+        "other",
+        "metafile",
+    ]
+    # A picture can be megabytes: the row holds its length, not its bytes.
+    assert row["embedded_objects"][0]["data"] == 15662
+    assert row["embedded_objects"][1]["data"] is None
+    assert row["embedded_objects"][0]["position"] == [20.0, 250.0]
+    with pytest.raises(FrozenInstanceError):
+        picture.content = "other"
+
+
+def test_a_flat_payload_has_no_storage_for_its_pasted_objects():
+    flat = best_effort.read(PASTED_PAYLOAD.read_bytes())
+    assert flat.format == "mpx"
+    assert [item.content for item in flat.embedded_objects] == ["missing"] * 3
+    assert all(
+        (item.class_id, item.class_name, item.data) == ("", "", None)
+        for item in flat.embedded_objects
+    )
+    assert flat.embedded_objects[0].position == (20.0, 250.0)
+    assert best_effort.readfile(MPZ).embedded_objects == ()
+
+
+def test_a_list_of_pasted_objects_in_another_layout_is_an_error():
+    payload = PASTED_PAYLOAD.read_bytes()
+    with pytest.raises(ez.InvalidFormatError, match="pasted objects"):
+        best_effort.read(payload[:-1])
+    start = len(payload) - (15 + 96 + 2 * 98)
+    renamed = bytearray(payload)
+    renamed[start + 6] = ord("D")
+    with pytest.raises(ez.UnsupportedFeatureError, match="pasted objects"):
+        best_effort.read(bytes(renamed))
+    # Bytes after a drawing that counts no pasted objects belong to nothing.
+    plain = PAYLOAD.read_bytes()
+    with pytest.raises(ez.InvalidFormatError, match="declared payload end"):
+        best_effort.read(plain + b"\0")
+
+
 def test_newer_generation_text_uses_unicode_escapes_and_utf16_fonts():
     doc = best_effort.readfile(FIXTURES / "basic2d25.cfb")
     assert doc.marker == 25 and not doc.report.lossy
@@ -640,6 +734,10 @@ def test_cli_summary_json_and_exit_policy(tmp_path):
     result = cli(FIXTURES / "minimal.cfb", "--json")
     assert result.returncode == 2
     assert json.loads(result.stderr)["error"] == "UnsupportedFormatError"
+    result = cli(PASTED)
+    assert result.returncode == 0 and "EMBEDDED_OBJECT: 3" in result.stdout
+    for line in ("bitmap: 1", "metafile: 1", "other: 1"):
+        assert f"pasted object, {line}" in result.stdout
     malformed = tmp_path / "bad.mpz"
     malformed.write_bytes(b"not a compound file")
     result = cli(malformed)

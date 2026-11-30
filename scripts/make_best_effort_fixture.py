@@ -10,6 +10,11 @@ and one that does not fit its layout.
 `best-effort1` is a small drawing the way the first releases saved it: style
 tables with fewer rows, leftover bytes wherever nothing is stored, and a
 compound file without a class identifier.
+
+`best-effort-pasted6` is a drawing with objects pasted from other programs: a
+bitmap picture, a metafile picture and a sheet of an invented program. The
+payload ends with their number and list; the compound file has a storage for
+each, and one more that no entry of the list names.
 """
 
 from __future__ import annotations
@@ -657,6 +662,298 @@ def wrap_contents(contents, class_identifier=CLASS_IDENTIFIER):
     return bytes(header) + directory + table + contents.ljust(stream * 512, b"\0")
 
 
+def bitmap_file(width, height):
+    """An authored two-color bitmap file: a frame and one diagonal."""
+    stride = (width + 31) // 32 * 4
+    rows = []
+    for y in range(height):
+        row = bytearray(b"\xff" * stride)
+        for x in range(width):
+            frame = x < 4 or y < 4 or x >= width - 4 or y >= height - 4
+            if frame or abs(x * height - y * width) < 2 * width:
+                row[x // 8] &= ~(0x80 >> x % 8)
+        rows.append(bytes(row))
+    pixels = b"".join(rows)
+    header = struct.pack("<2sIHHI", b"BM", 62 + len(pixels), 0, 0, 62)
+    info = struct.pack(
+        "<IiiHHIIiiII", 40, width, height, 1, 1, 0, len(pixels), 3780, 3780, 2, 2
+    )
+    palette = bytes((0, 0, 0, 0, 255, 255, 255, 0))
+    return header + info + palette + pixels
+
+
+def class_stream(class_identifier, user_type, clipboard_format, program):
+    """The stream that names the kind of a pasted object."""
+
+    def text(value):
+        value = value.encode("ascii") + b"\0"
+        return struct.pack("<I", len(value)) + value
+
+    return (
+        struct.pack("<III", 0xFFFE0001, 0x00000A03, 0xFFFFFFFF)
+        + class_identifier.bytes_le
+        + text(user_type)
+        + struct.pack("<II", 0xFFFFFFFF, clipboard_format)
+        + text(program)
+        + struct.pack("<IIII", 0x71B239F4, 0, 0, 0)
+    )
+
+
+BITMAP_PICTURE = uuid.UUID("00000316-0000-0000-c000-000000000046")
+METAFILE_PICTURE = uuid.UUID("00000315-0000-0000-c000-000000000046")
+#: Class of an invented program; no application registers it.
+EXAMPLE_SHEET = uuid.UUID("5e2f3a10-9b1c-4c1e-8a44-0123456789ab")
+#: A metafile picture that draws nothing: only the header of its frame.
+EMPTY_METAFILE = struct.pack("<IH4hHIH", 0x9AC6CDD7, 0, 0, 0, 300, 200, 1440, 0, 0)
+PASTED_PICTURE = bitmap_file(400, 300)
+#: Top left corner, width and height of each pasted object by its number.
+PASTED_RECTANGLES = {
+    1: (20.0, 250.0, 400 / 96 * 25.4 * 0.5, 300 / 96 * 25.4 * 0.5),
+    2: (100.0, 250.0, 60.0, 40.0),
+    4: (200.0, 250.0, 30.0, 20.0),
+}
+
+
+def pasted_list(entries):
+    """The list after the drawing: one entry per `(item, object, natural, scale)`."""
+    data = bytearray()
+    for index, (item, number, natural, scale) in enumerate(entries):
+        data += (
+            struct.pack("<HHH", 0xFFFF, 0, 9) + b"CRectItem"
+            if index == 0
+            else struct.pack("<H", 0x8001)
+        )
+        left, top, width, height = PASTED_RECTANGLES[number]
+        view = (
+            round(left),
+            round(297 - top),
+            round(left + width),
+            round(297 - top + height),
+        )
+        data += struct.pack("<IIIHI", 256, item, 0, 0, 1)
+        data += struct.pack("<H4i2II", 0x5501, *view, *natural, number)
+        data += struct.pack("<6d", left, top, width, height, *scale)
+    return bytes(data)
+
+
+def make_pasted_contents():
+    """A sheet with three pasted objects between its lines and its title."""
+    layout = Layout(False)
+
+    def pasted(number):
+        body = struct.pack("<4dI", *PASTED_RECTANGLES[number], number)
+        return [layout.head(32, body=body, layer=5, color=2, line_type=1, width=1)]
+
+    root = b"".join(
+        record
+        for item in [
+            layout.line((10.0, 10.0), (410.0, 10.0)),
+            pasted(1),
+            layout.text("PASTED", position=(20.0, 20.0)),
+            pasted(2),
+            pasted(4),
+            layout.line((10.0, 287.0), (410.0, 287.0)),
+        ]
+        for record in item
+    )
+    data = bytearray(8192)
+    data[:18] = b"DRACAD for Windows"
+    struct.pack_into("<H", data, 0x22, 6)
+    struct.pack_into("<d", data, 0x178, 1.0)
+    # Paper A3 lying, at full size, with its top left corner at (0, 297).
+    struct.pack_into("<2I", data, 0x180, 4, 0)
+    struct.pack_into("<4d", data, 0x188, 420.0, 297.0, 0.0, 297.0)
+    struct.pack_into("<d", data, 0x278, 1.0)
+    data += root + layout.plain(0xFF)
+    sections = [len(data)]
+    for size in (255 * 64, 255 * 64, 32 * 64, 16 * 64, 3312, 4096):
+        data += bytes(size)
+        sections.append(len(data))
+    # No block definitions: the tail follows a fixed empty prefix.
+    data += bytes(296)
+    tail = bytearray(1768)
+    struct.pack_into("<4I", tail, 0, 2, 256, 0, 64)
+    data += tail
+    end = len(data)
+    entries = [
+        (2, 1, (round(400 / 96 * 2540), round(300 / 96 * 2540)), (0.5, 0.5)),
+        (3, 2, (6000, 4000), (1.0, 1.0)),
+        (6, 4, (0, 0), (1.0, 1.0)),
+    ]
+    data += struct.pack("<I", len(entries)) + pasted_list(entries)
+    struct.pack_into("<I7I", data, 0x24, 8192, *sections)
+    struct.pack_into("<2I", data, 0x4C, 0, end)
+    struct.pack_into("<I", data, 0x58, len(root) // layout.size)
+    return bytes(data)
+
+
+def wrap_storages(contents, storages, class_identifier=CLASS_IDENTIFIER):
+    """An independently assembled compound file with storages next to the drawing.
+
+    `storages` lists `(name, class identifier, {stream name: bytes})`. Streams
+    shorter than 4096 bytes share the short-stream container, as the format
+    asks. The sectors are, in order: the allocation table, the directory, the
+    short-stream table, the short-stream container and the regular streams.
+    """
+
+    def key(name):
+        return (len(name), name.upper())
+
+    # Numbered in this order: the root, the drawing, then every storage
+    # followed by its streams.
+    entries = [{"name": "Root Entry", "kind": 5, "clsid": class_identifier}]
+    entries.append({"name": "Contents", "kind": 2, "data": contents})
+    top = [1]
+    for name, clsid, streams in storages:
+        top.append(len(entries))
+        storage = {"name": name, "kind": 1, "clsid": clsid}
+        entries.append(storage)
+        members = []
+        for stream, data in streams.items():
+            members.append(len(entries))
+            entries.append({"name": stream, "kind": 2, "data": data})
+        storage["members"] = members
+    entries[0]["members"] = top
+    # Siblings are a chain to the right in name order: shorter names first.
+    for entry in entries:
+        members = sorted(
+            entry.get("members", ()), key=lambda index: key(entries[index]["name"])
+        )
+        entry["child"] = members[0] if members else FREE
+        for current, following in zip(members, members[1:]):
+            entries[current]["right"] = following
+
+    short = bytearray()
+    short_table = []
+    regular = []
+    for entry in entries:
+        data = entry.get("data")
+        if data is None:
+            continue
+        if len(data) < 4096:
+            first = len(short) // 64
+            count = (len(data) + 63) // 64
+            entry["start"] = first if count else END
+            short_table += (
+                [*range(first + 1, first + count), END][-count:] if count else []
+            )
+            short += data.ljust(count * 64, b"\0")
+        else:
+            regular.append(entry)
+    directory_sectors = (len(entries) + 3) // 4
+    short_table_sectors = (len(short_table) + 127) // 128
+    short_sectors = (len(short) + 511) // 512
+    regular_sectors = [(len(entry["data"]) + 511) // 512 for entry in regular]
+    rest = (
+        directory_sectors + short_table_sectors + short_sectors + sum(regular_sectors)
+    )
+    tables = 1
+    while tables + rest > tables * 128:
+        tables += 1
+    assert tables <= 109
+
+    table = [FAT] * tables
+    sectors = []
+
+    def chain(count):
+        first = len(table)
+        table.extend([*range(first + 1, first + count), END][-count:] if count else [])
+        return first if count else END
+
+    directory_start = chain(directory_sectors)
+    short_table_start = chain(short_table_sectors)
+    entries[0]["start"] = chain(short_sectors)
+    entries[0]["size"] = len(short)
+    for entry, count in zip(regular, regular_sectors):
+        entry["start"] = chain(count)
+
+    directory = bytearray()
+    for entry in entries:
+        data = entry.get("data")
+        record = directory_entry(
+            entry["name"],
+            entry["kind"],
+            child=entry.get("child", FREE),
+            sector=entry.get("start", 0),
+            size=entry.get("size", 0 if data is None else len(data)),
+        )
+        struct.pack_into("<I", record, 72, entry.get("right", FREE))
+        if entry.get("clsid") is not None:
+            record[80:96] = entry["clsid"].bytes_le
+        directory += record
+    sectors.append(bytes(directory).ljust(directory_sectors * 512, b"\0"))
+    sectors.append(
+        struct.pack(
+            f"<{short_table_sectors * 128}I",
+            *short_table,
+            *([FREE] * (short_table_sectors * 128 - len(short_table))),
+        )
+    )
+    sectors.append(bytes(short).ljust(short_sectors * 512, b"\0"))
+    for entry, count in zip(regular, regular_sectors):
+        sectors.append(entry["data"].ljust(count * 512, b"\0"))
+
+    header = bytearray(512)
+    header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+    struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
+    struct.pack_into(
+        "<IIIIIIIII",
+        header,
+        40,
+        0,
+        tables,
+        directory_start,
+        0,
+        4096,
+        short_table_start,
+        short_table_sectors,
+        END,
+        0,
+    )
+    struct.pack_into("<109I", header, 76, *range(tables), *([FREE] * (109 - tables)))
+    allocation = struct.pack(
+        f"<{tables * 128}I", *table, *([FREE] * (tables * 128 - len(table)))
+    )
+    return bytes(header) + allocation + b"".join(sectors)
+
+
+def pasted_storages():
+    picture = class_stream(
+        BITMAP_PICTURE, "Picture (Device Independent Bitmap)", 8, "StaticDib"
+    )
+    metafile = class_stream(METAFILE_PICTURE, "Picture (Metafile)", 3, "StaticMetafile")
+    link = struct.pack("<IIIII", 0x02000001, 0, 0, 0, 0)
+    return [
+        # Left over from an object that is no longer in the drawing.
+        (
+            "Embedding 1",
+            METAFILE_PICTURE,
+            {"\x01Ole": link, "\x01CompObj": metafile, "CONTENTS": EMPTY_METAFILE},
+        ),
+        (
+            "Embedding 2",
+            BITMAP_PICTURE,
+            {"\x01Ole": link, "\x01CompObj": picture, "CONTENTS": PASTED_PICTURE},
+        ),
+        (
+            "Embedding 3",
+            EXAMPLE_SHEET,
+            {
+                "\x01Ole": link,
+                "\x01CompObj": class_stream(
+                    EXAMPLE_SHEET, "Example Sheet", 0x0E, "Example.Sheet.1"
+                ),
+                "Sheet": b"A1=1\nA2=2\n",
+            },
+        ),
+        (
+            "Embedding 6",
+            METAFILE_PICTURE,
+            {"\x01Ole": link, "\x01CompObj": metafile, "CONTENTS": EMPTY_METAFILE},
+        ),
+    ]
+
+
 def unicode_envelope(contents):
     """An authored one-member compressed envelope of the Unicode layout."""
     prefix = bytearray(122)
@@ -669,11 +966,14 @@ def unicode_envelope(contents):
 def fixtures():
     narrow = make_contents(Layout(False), 8)
     wide = make_contents(Layout(True), 25)
+    pasted = make_pasted_contents()
     return {
         "best-effort8.bin": narrow,
         "best-effort8.cfb": wrap_contents(narrow),
         "best-effort25u.mpuw": wrap_secure_contents(unicode_envelope(wide)),
         "best-effort1.cfb": wrap_contents(make_early_contents(), None),
+        "best-effort-pasted6.bin": pasted,
+        "best-effort-pasted6.cfb": wrap_storages(pasted, pasted_storages()),
     }
 
 

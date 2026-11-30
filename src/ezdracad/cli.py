@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, fields
 
@@ -187,6 +188,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"not decoded, object kind {tag}: {count}")
                 for tag, count in sorted(report.failed_counts.items()):
                     print(f"skipped, object kind {tag}: {count}")
+                contents = Counter(item.content for item in drawing.embedded_objects)
+                for content, count in sorted(contents.items()):
+                    print(f"pasted object, {content}: {count}")
                 if report.orphan_records or report.clamped_spans:
                     print(
                         f"stray continuation records: {report.orphan_records}; "
