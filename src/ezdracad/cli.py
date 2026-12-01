@@ -196,6 +196,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"stray continuation records: {report.orphan_records}; "
                         f"objects cut at their parent: {report.clamped_spans}"
                     )
+                if report.records_after_terminal:
+                    print(
+                        "records after the end of the drawing table, not read: "
+                        f"{report.records_after_terminal}"
+                    )
             return 2 if report.lossy else 0
         if args.command == "scan":
             scan = raw.scanfile(args.path, limits=limits)

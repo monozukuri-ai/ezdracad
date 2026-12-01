@@ -586,6 +586,10 @@ fn drawing_row<'py>(py: Python<'py>, drawing: &BestEffortDrawing) -> PyResult<Bo
     report.set_item("erased_objects", drawing.report.erased_objects)?;
     report.set_item("orphan_records", drawing.report.orphan_records)?;
     report.set_item("clamped_spans", drawing.report.clamped_spans)?;
+    report.set_item(
+        "records_after_terminal",
+        drawing.report.records_after_terminal,
+    )?;
     let diagnostics: Vec<_> = drawing
         .report
         .diagnostics

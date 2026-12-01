@@ -43,6 +43,13 @@ Bytes that hold nothing are not always zero in saved drawings: the padding of
 the identifier, the header of a continuation record and the unused part of a
 style-table row can carry leftovers, and are ignored.
 
+The table of a drawing ends at its first terminal record. In most files that is
+the last record the header counts. A table that once was longer can keep
+records behind its terminal: copies of records that moved towards the start,
+the terminal of the earlier table, erased objects. The header still counts
+them, the application does not read them, and neither does this reader; their
+number is `report.records_after_terminal`. A table without a terminal raises.
+
 ## What a result means
 
 A result describes what the file stores. It is not a statement that the drawing
@@ -380,10 +387,12 @@ stored and replaces nothing.
 | `erased_objects` | Objects the application had erased; their records stay in the file |
 | `orphan_records` | Continuation records that belonged to no object |
 | `clamped_spans` | Objects whose declared length ran past their parent |
+| `records_after_terminal` | Records the header counts behind the terminal of the drawing table, left by an earlier, longer table; not read |
 | `lossy` | Whether anything was skipped or cut: one of `unsupported_counts`, `failed_counts`, `orphan_records` and `clamped_spans` is nonzero |
 | `diagnostics` | Notes with a code, a message and a record location |
 
-Erased objects and properties are neither decoded entities nor losses. The
+Erased objects, properties and the records behind the terminal of the table
+are neither decoded entities nor losses. The
 construction lines and embedded objects of other programs that the application
 can hold have not been seen in a saved drawing; they would be counted in
 `unsupported_counts`.

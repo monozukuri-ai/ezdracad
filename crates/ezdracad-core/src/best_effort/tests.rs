@@ -1332,6 +1332,64 @@ fn stray_continuations_and_overlong_objects_are_reported() {
 }
 
 #[test]
+fn the_drawing_table_ends_at_its_first_terminal() {
+    let line = |end: f64| NARROW.line(2, [0.0, 0.0], [end, end]);
+    let mut records = line(1.0);
+    records.extend(NARROW.text(5, "KEPT", 0));
+    let live = records.len();
+    // The table once was longer. Behind its terminal stay a copy of a record
+    // that moved towards the start, the terminal of the earlier table with
+    // the rest of the header it overwrote, and an erased object.
+    records.push(NARROW.plain(0xff, &[], &[]));
+    records.extend(NARROW.text(5, "KEPT", 0));
+    let mut earlier_terminal = line(7.0).remove(0);
+    earlier_terminal[0] = 0xff;
+    let earlier = records.len();
+    records.push(earlier_terminal);
+    records.extend(line(9.0));
+    records.push(NARROW.object(0, 28, &[]));
+    let behind = (records.len() - live) as u64;
+    let mut bytes = build(&Parts {
+        marker: 20,
+        records,
+        ..Parts::default()
+    });
+    // `build` ends the table with a terminal. The erased object states more
+    // records than the table has left, so the last record is one of its own.
+    let last = 8192 + (live + behind as usize) * 64;
+    assert_eq!(bytes[last], 0xff);
+    bytes[last] = 0xfe;
+    let drawing = read_bytes(&bytes).unwrap();
+    assert_eq!(kinds(&drawing.entities), ["LINE", "TEXT"]);
+    assert_eq!(text_of(&drawing.entities[1]).text, "KEPT");
+    assert_eq!(drawing.record_count, live as u64 + 1 + behind);
+    assert_eq!(drawing.report.records_after_terminal, behind);
+    // What stays behind the terminal is not part of the drawing: nothing of
+    // it is counted as erased, stray, cut or lost.
+    assert_eq!(drawing.report.erased_objects, 0);
+    assert_eq!(drawing.report.orphan_records, 0);
+    assert_eq!(drawing.report.clamped_spans, 0);
+    assert!(!drawing.report.lossy());
+    // The same holds when the last counted record is a terminal as well.
+    bytes[last] = 0xff;
+    let drawing = read_bytes(&bytes).unwrap();
+    assert_eq!(kinds(&drawing.entities), ["LINE", "TEXT"]);
+    assert_eq!(drawing.report.records_after_terminal, behind);
+    // A table whose terminal is its last record leaves nothing behind.
+    let plain = read(NARROW, 20, vec![line(1.0)]);
+    assert_eq!(plain.report.records_after_terminal, 0);
+    // A table without any terminal is damaged.
+    for at in [live, earlier, live + behind as usize] {
+        assert_eq!(bytes[8192 + at * 64], 0xff);
+        bytes[8192 + at * 64] = 0xfe;
+    }
+    assert!(matches!(
+        read_bytes(&bytes),
+        Err(DracadError::InvalidFormat(message)) if message.contains("no terminal")
+    ));
+}
+
+#[test]
 fn every_saved_generation_is_known_and_others_are_read_with_a_note() {
     for marker in [3, 4, 5, 8, 9, 10, 12, 13, 14, 15, 17, 19, 20, 22, 25] {
         let drawing = read(NARROW, marker, vec![NARROW.line(2, [0.0, 0.0], [1.0, 1.0])]);

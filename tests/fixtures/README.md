@@ -18,6 +18,9 @@ without a class identifier. `best-effort-pasted6` is a drawing with three
 objects pasted from other programs: an authored bitmap picture, an empty
 metafile picture and a sheet of an invented program, each in a storage of the
 compound file, next to one storage that the drawing no longer lists.
+`best-effort-leftover20` is a drawing whose table once was longer: behind its
+terminal the header still counts copies of moved records, the terminal of the
+earlier table and an erased object that the end of the table cuts.
 
 Construction code lives in `scripts/make_*_fixture.py` and
 `scripts/make_mps_fixtures.py`. MPX/MPS generators support `--check` to compare

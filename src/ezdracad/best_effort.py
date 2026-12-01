@@ -306,6 +306,9 @@ class Report:
     diagnostics_suppressed: int
     #: Objects the application had erased; their records stay in the file.
     erased_objects: int = 0
+    #: Records after the terminal of the drawing table, left behind by an
+    #: earlier, longer table. The application does not read them.
+    records_after_terminal: int = 0
 
     def to_dict(self) -> dict:
         row = {field.name: getattr(self, field.name) for field in fields(self)}
@@ -536,6 +539,7 @@ def _drawing(row: dict) -> Drawing:
             diagnostics=tuple(Diagnostic(**item) for item in report["diagnostics"]),
             diagnostics_suppressed=report["diagnostics_suppressed"],
             erased_objects=report["erased_objects"],
+            records_after_terminal=report["records_after_terminal"],
         ),
         properties=tuple(Property(**item) for item in row["properties"]),
         embedded_objects=tuple(

@@ -18,6 +18,8 @@ MPUW = FIXTURES / "best-effort25u.mpuw"
 EARLY = FIXTURES / "best-effort1.cfb"
 PASTED = FIXTURES / "best-effort-pasted6.cfb"
 PASTED_PAYLOAD = FIXTURES / "best-effort-pasted6.bin"
+LEFTOVER = FIXTURES / "best-effort-leftover20.cfb"
+LEFTOVER_PAYLOAD = FIXTURES / "best-effort-leftover20.bin"
 TYPES = [
     "LINE",
     "CIRCLE",
@@ -659,6 +661,45 @@ def test_a_list_of_pasted_objects_in_another_layout_is_an_error():
         best_effort.read(plain + b"\0")
 
 
+def test_records_behind_the_terminal_of_the_table_are_not_read():
+    drawing = best_effort.readfile(LEFTOVER)
+    assert (drawing.format, drawing.marker) == ("mpz", 20)
+    assert [entity.type for entity in drawing.entities] == ["LINE"] * 4 + [
+        "TEXT",
+        "CIRCLE",
+    ]
+    # The table once held a diagonal and a second text. Their records, a copy
+    # of the title and the terminal of that table stay behind the terminal.
+    assert [e.data["text"] for e in drawing.entities if e.type == "TEXT"] == ["KEPT"]
+    starts = [e.data["start"] for e in drawing.entities if e.type == "LINE"]
+    assert [60.0, 60.0] not in starts and [10.0, 10.0] in starts
+    report = drawing.report
+    assert (drawing.record_count, report.records_after_terminal) == (26, 15)
+    assert report.to_dict()["records_after_terminal"] == 15
+    # None of them is counted as erased, stray, cut or lost.
+    assert not report.lossy
+    assert (report.erased_objects, report.orphan_records, report.clamped_spans) == (
+        0,
+        0,
+        0,
+    )
+    flat = best_effort.read(LEFTOVER_PAYLOAD.read_bytes())
+    assert flat.format == "mpx" and flat.entities == drawing.entities
+    assert best_effort.readfile(MPZ).report.records_after_terminal == 0
+
+
+def test_a_table_without_a_terminal_is_an_error():
+    payload = bytearray(LEFTOVER_PAYLOAD.read_bytes())
+    start = int.from_bytes(payload[0x24:0x28], "little")
+    count = int.from_bytes(payload[0x58:0x5C], "little") + 1
+    terminals = [index for index in range(count) if payload[start + index * 64] == 0xFF]
+    assert len(terminals) == 2 and terminals[-1] != count - 1
+    for index in terminals:
+        payload[start + index * 64] = 0xFE
+    with pytest.raises(ez.InvalidFormatError, match="no terminal record"):
+        best_effort.read(bytes(payload))
+
+
 def test_newer_generation_text_uses_unicode_escapes_and_utf16_fonts():
     doc = best_effort.readfile(FIXTURES / "basic2d25.cfb")
     assert doc.marker == 25 and not doc.report.lossy
@@ -738,6 +779,10 @@ def test_cli_summary_json_and_exit_policy(tmp_path):
     assert result.returncode == 0 and "EMBEDDED_OBJECT: 3" in result.stdout
     for line in ("bitmap: 1", "metafile: 1", "other: 1"):
         assert f"pasted object, {line}" in result.stdout
+    assert "records after the end" not in result.stdout
+    result = cli(LEFTOVER)
+    assert result.returncode == 0 and "LINE: 4" in result.stdout
+    assert "records after the end of the drawing table, not read: 15" in result.stdout
     malformed = tmp_path / "bad.mpz"
     malformed.write_bytes(b"not a compound file")
     result = cli(malformed)

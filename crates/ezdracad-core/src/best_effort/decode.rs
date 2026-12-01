@@ -1302,16 +1302,22 @@ pub(crate) fn drawing(
     let bytes: &[u8] = &carrier.payload;
     let header = payload::parse_header(bytes, carrier.format, parse_limits)?;
     let layout = header.layout;
-    let root = table_records(
+    let table = table_records(
         bytes,
         header.record_start,
         header.record_count,
         layout.record,
     )?;
-    let (root, terminal) = root.split_at(root.len() - layout.record);
-    if terminal[0] != 0xff {
-        return Err(invalid("record table has no terminal record"));
-    }
+    // The table ends at its first terminal record, which is the last record
+    // the header counts unless the table once was longer: the application
+    // then leaves the records behind that terminal in the file and does not
+    // read them.
+    let terminal = table
+        .chunks_exact(layout.record)
+        .position(|record| record[0] == 0xff)
+        .ok_or_else(|| invalid("record table has no terminal record"))?;
+    let root = &table[..terminal * layout.record];
+    let records_after_terminal = header.record_count - 1 - terminal as u64;
     // Generations 3 to 25 are the ones the application can save; generation 1
     // is what the oldest part libraries hold.
     let marker_observed = header.marker_raw == 1 || (3..=25).contains(&header.marker_raw);
@@ -1385,6 +1391,7 @@ pub(crate) fn drawing(
     }
     reader.report.orphan_records = issues.orphan_records;
     reader.report.clamped_spans = issues.clamped_spans;
+    reader.report.records_after_terminal = records_after_terminal;
 
     let embedded_objects = match header.pasted {
         None => Vec::new(),

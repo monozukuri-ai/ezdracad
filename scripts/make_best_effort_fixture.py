@@ -15,6 +15,11 @@ compound file without a class identifier.
 bitmap picture, a metafile picture and a sheet of an invented program. The
 payload ends with their number and list; the compound file has a storage for
 each, and one more that no entry of the list names.
+
+`best-effort-leftover20` is a drawing whose table once was longer. The header
+still counts the records behind the terminal of the table: copies of records
+that moved towards the start, the terminal of the earlier table and erased
+objects, the last of which the end of the table cuts.
 """
 
 from __future__ import annotations
@@ -787,6 +792,66 @@ def make_pasted_contents():
     return bytes(data)
 
 
+def make_leftover_contents():
+    """A sheet whose table once was longer: records stay behind its terminal."""
+    layout = Layout(False)
+    frame = [
+        layout.line((10.0, 10.0), (410.0, 10.0)),
+        layout.line((410.0, 10.0), (410.0, 287.0)),
+        layout.line((410.0, 287.0), (10.0, 287.0)),
+        layout.line((10.0, 287.0), (10.0, 10.0)),
+    ]
+    title = layout.text("KEPT", position=(20.0, 20.0))
+    circle = layout.curve(3, (210.0, 148.5), 40.0, 0.0, 360.0)
+    live = [record for item in [*frame, title, circle] for record in item]
+    # The earlier table held a diagonal and a second text in front of the
+    # title. Erasing them moved the title and the circle towards the start;
+    # their old records stayed, and so did the terminal of that table, which
+    # had taken the place of an object and kept the rest of its header.
+    earlier_terminal = layout.head(2, layer=9, color=3)
+    earlier_terminal[0] = 0xFF
+    # An even longer table left erased objects behind that terminal. The last
+    # one states more records than the table has left.
+    erased = layout.head(0, 28, layer=1, color=1)
+    leftover = [
+        record
+        for item in [
+            title,
+            circle,
+            [earlier_terminal],
+            layout.line((60.0, 60.0), (360.0, 240.0)),
+            layout.text("GONE", position=(60.0, 250.0)),
+            [erased, layout.plain(0xFE), layout.plain(0xFE)],
+        ]
+        for record in item
+    ]
+    data = bytearray(8192)
+    data[:18] = b"DRACAD for Windows"
+    struct.pack_into("<H", data, 0x22, 20)
+    struct.pack_into("<d", data, 0x178, 1.0)
+    # Paper A3 lying, at full size, with its top left corner at (0, 297).
+    struct.pack_into("<2I", data, 0x180, 4, 0)
+    struct.pack_into("<4d", data, 0x188, 420.0, 297.0, 0.0, 297.0)
+    struct.pack_into("<d", data, 0x278, 1.0)
+    data += b"".join(live) + layout.plain(0xFF) + b"".join(leftover)
+    sections = [len(data)]
+    for size in (255 * 64, 255 * 64, 32 * 64, 16 * 64, 3312, 4096):
+        data += bytes(size)
+        sections.append(len(data))
+    # No block definitions: the tail follows a fixed empty prefix.
+    data += bytes(296)
+    tail = bytearray(1768)
+    struct.pack_into("<4I", tail, 0, 2, 256, 0, 64)
+    data += tail
+    end = len(data)
+    data += bytes(4)
+    struct.pack_into("<I7I", data, 0x24, 8192, *sections)
+    struct.pack_into("<2I", data, 0x4C, 0, end)
+    # The header counts every record of the table but the last.
+    struct.pack_into("<I", data, 0x58, len(live) + len(leftover))
+    return bytes(data)
+
+
 def wrap_storages(contents, storages, class_identifier=CLASS_IDENTIFIER):
     """An independently assembled compound file with storages next to the drawing.
 
@@ -967,6 +1032,7 @@ def fixtures():
     narrow = make_contents(Layout(False), 8)
     wide = make_contents(Layout(True), 25)
     pasted = make_pasted_contents()
+    leftover = make_leftover_contents()
     return {
         "best-effort8.bin": narrow,
         "best-effort8.cfb": wrap_contents(narrow),
@@ -974,6 +1040,8 @@ def fixtures():
         "best-effort1.cfb": wrap_contents(make_early_contents(), None),
         "best-effort-pasted6.bin": pasted,
         "best-effort-pasted6.cfb": wrap_storages(pasted, pasted_storages()),
+        "best-effort-leftover20.bin": leftover,
+        "best-effort-leftover20.cfb": wrap_contents(leftover),
     }
 
 

@@ -647,6 +647,10 @@ pub struct BestEffortReport {
     pub orphan_records: u64,
     /// Objects whose declared length ran past their parent and was cut there.
     pub clamped_spans: u64,
+    /// Records the header counts after the terminal of the drawing table: what
+    /// an earlier, longer table left behind. The application does not read
+    /// them, and neither does this reader.
+    pub records_after_terminal: u64,
     pub diagnostics: Vec<BestEffortDiagnostic>,
     pub diagnostics_suppressed: u64,
 }
