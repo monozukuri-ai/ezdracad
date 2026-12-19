@@ -8,7 +8,7 @@ use crate::{DracadError, ParseLimits, Result};
 
 pub(crate) const CFB_MAGIC: &[u8; 8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 const FREE: u32 = 0xffff_ffff;
-const END: u32 = 0xffff_fffe;
+pub(crate) const END: u32 = 0xffff_fffe;
 
 pub(crate) fn invalid(message: impl Into<String>) -> DracadError {
     DracadError::InvalidFormat(message.into())
@@ -25,6 +25,9 @@ pub(crate) struct PreflightInfo {
     pub metadata_size: u64,
     pub directory_slots: u64,
     pub depth: u64,
+    /// File offset of the next-sector field of the last DIFAT sector, when that
+    /// field holds FREESECT where MS-CFB 2.5 asks for ENDOFCHAIN.
+    pub free_terminated_difat: Option<usize>,
 }
 
 struct Layout<'a> {
@@ -191,7 +194,12 @@ pub(crate) fn preflight(data: &[u8], limits: &ParseLimits) -> Result<PreflightIn
     }
     let mut difat = word(data, 68)?;
     let mut difat_count = 0;
-    while difat != END {
+    let mut free_terminated_difat = None;
+    // MS-CFB 2.5 ends the DIFAT chain with ENDOFCHAIN. Saved drawings large
+    // enough to need a DIFAT sector have been seen to end it with FREESECT
+    // instead, so both values end the chain. Every sector the chain does name
+    // is still claimed and counted against the header below.
+    while difat != END && difat != FREE {
         layout.claim(difat)?;
         difat_count += 1;
         if difat_count > word(data, 72)? {
@@ -201,7 +209,12 @@ pub(crate) fn preflight(data: &[u8], limits: &ParseLimits) -> Result<PreflightIn
             let id = word(layout.sector(difat)?, offset)?;
             layout.append_fat(id, expected_fat)?;
         }
-        difat = word(layout.sector(difat)?, sector_size - 4)?;
+        // `claim` has checked that this sector lies inside the file.
+        let next_offset = (difat as usize + 2) * sector_size - 4;
+        difat = word(data, next_offset)?;
+        if difat == FREE {
+            free_terminated_difat = Some(next_offset);
+        }
     }
     if layout.fat.len() != expected_fat || difat_count != word(data, 72)? {
         return Err(invalid("FAT/DIFAT count does not match header"));
@@ -219,5 +232,6 @@ pub(crate) fn preflight(data: &[u8], limits: &ParseLimits) -> Result<PreflightIn
         metadata_size: layout.metadata_size,
         directory_slots: directory.len() as u64 * (sector_size as u64 / 128),
         depth,
+        free_terminated_difat,
     })
 }

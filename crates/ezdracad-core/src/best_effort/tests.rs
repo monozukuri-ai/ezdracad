@@ -1706,6 +1706,45 @@ fn compound_containers_are_identified_by_content() {
 }
 
 #[test]
+fn a_large_drawing_whose_difat_chain_ends_with_freesect_is_read() {
+    // With 512-byte sectors, a drawing above about 7 MB needs a DIFAT sector.
+    // Saved drawings have been seen to end that chain with FREESECT where
+    // MS-CFB 2.5 asks for ENDOFCHAIN; they read the same as their twins that
+    // end it with ENDOFCHAIN.
+    let lines = 120_000;
+    let payload = build(&Parts {
+        marker: 5,
+        records: (0..lines)
+            .flat_map(|at| NARROW.line(2, [at as f64, 0.0], [at as f64, 1.0]))
+            .collect(),
+        ..Parts::default()
+    });
+    assert!(payload.len() > 7_200_000);
+    let mut file =
+        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+    file.set_storage_clsid("/", crate::DRACAD_CLSID.parse().unwrap())
+        .unwrap();
+    file.create_stream("/Contents")
+        .unwrap()
+        .write_all(&payload)
+        .unwrap();
+    file.flush().unwrap();
+    let twin = file.into_inner().into_inner();
+    let word = |offset: usize| u32::from_le_bytes(twin[offset..offset + 4].try_into().unwrap());
+    assert_eq!(word(72), 1, "one DIFAT sector");
+    let link = (word(68) as usize + 2) * 512 - 4;
+    assert_eq!(word(link), 0xffff_fffe);
+    let mut bytes = twin.clone();
+    bytes[link..link + 4].copy_from_slice(&0xffff_ffff_u32.to_le_bytes());
+    let drawing = read_bytes(&bytes).unwrap();
+    assert_eq!(drawing.format, DracadFormat::Mpz);
+    assert_eq!(drawing.entities.len(), lines);
+    assert_eq!(drawing.payload_size, payload.len() as u64);
+    assert_eq!(drawing.entities, read_bytes(&twin).unwrap().entities);
+    assert!(codes(&drawing).is_empty());
+}
+
+#[test]
 fn compressed_envelopes_of_both_layouts_are_read() {
     let narrow = build(&Parts {
         marker: 22,

@@ -39,6 +39,10 @@ and neither is one that forbids printing.
 Older releases saved compound files without a class identifier on the root
 storage. This reader accepts them when the drawing stream identifies itself;
 the [raw API](../raw-api.md) and the qualified reader ask for the identifier.
+A compound file with 512-byte sectors that is larger than about 7 MB lists part
+of its allocation table in DIFAT sectors. The specification ends that chain
+with ENDOFCHAIN; a saved drawing that ends it with FREESECT is read the same
+way, by the raw API and by both readers.
 Bytes that hold nothing are not always zero in saved drawings: the padding of
 the identifier, the header of a continuation record and the unused part of a
 style-table row can carry leftovers, and are ignored.

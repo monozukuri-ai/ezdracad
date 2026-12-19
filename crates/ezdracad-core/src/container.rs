@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use crate::limits::check_limit;
-use crate::preflight::preflight;
+use crate::preflight::{preflight, END};
 use crate::{DracadError, ParseLimits, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,12 +39,24 @@ pub fn inspect_cfb(data: &[u8], limits: &ParseLimits) -> Result<CfbInfo> {
     open_cfb(data, limits).map(|(_, info)| info)
 }
 
-type OpenedCfb<'a> = (cfb::CompoundFile<Cursor<&'a [u8]>>, CfbInfo);
+type OpenedCfb<'a> = (cfb::CompoundFile<Cursor<Cow<'a, [u8]>>>, CfbInfo);
 
 pub(crate) fn open_cfb<'a>(data: &'a [u8], limits: &ParseLimits) -> Result<OpenedCfb<'a>> {
     limits.check_file_size(data.len() as u64)?;
     let guarded = preflight(data, limits)?;
-    let compound = cfb::CompoundFile::open_strict(Cursor::new(data))
+    // A DIFAT chain that ends with FREESECT is read as ended (see preflight).
+    // The strict backend takes only ENDOFCHAIN in that field, so it is given a
+    // copy with that one field rewritten; every other check stays strict, and
+    // the caller's bytes, offsets and hashes are those of the original file.
+    let bytes = match guarded.free_terminated_difat {
+        Some(offset) => {
+            let mut owned = data.to_vec();
+            owned[offset..offset + 4].copy_from_slice(&END.to_le_bytes());
+            Cow::Owned(owned)
+        }
+        None => Cow::Borrowed(data),
+    };
+    let compound = cfb::CompoundFile::open_strict(Cursor::new(bytes))
         .map_err(|error| DracadError::InvalidFormat(error.to_string()))?;
     let version = match compound.version() {
         cfb::Version::V3 => 3,

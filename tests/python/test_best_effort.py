@@ -1,6 +1,7 @@
 """Best-effort reading over synthetic fixtures; never native evidence."""
 
 import json
+import struct
 import subprocess
 import sys
 from dataclasses import FrozenInstanceError
@@ -567,6 +568,58 @@ def test_carriers_are_identified_by_content():
     # Only the best-effort reader decodes the Unicode envelope.
     with pytest.raises(ez.UnsupportedFormatError, match="mps_candidate"):
         ez.readfile(MPUW)
+
+
+def grown_past_the_header_fat(data: bytes, last_link: int) -> bytes:
+    """A small 512-byte-sector compound file with free sectors appended until
+    its FAT no longer fits the header, so that it needs one DIFAT sector; the
+    chain of that sector ends with `last_link`."""
+    free, fat_sector, difat_sector = 0xFFFFFFFF, 0xFFFFFFFD, 0xFFFFFFFC
+    assert struct.unpack_from("<HH", data, 28) == (0xFFFE, 9)
+    sectors = len(data) // 512 - 1
+    (fat_before,) = struct.unpack_from("<I", data, 44)
+    assert struct.unpack_from("<I", data, 72) == (0,) and fat_before < 109
+    fat_after = 110  # one more than the 109 the header can list
+    total = fat_after * 128
+    added = list(range(total - (fat_after - fat_before) - 1, total - 1))
+    difat = total - 1
+    out = bytearray(data) + bytes(512 * (added[0] - sectors))
+    for index in range(fat_before, fat_after):
+        entries = [free] * 128
+        if index == fat_after - 1:
+            for sector in added:
+                entries[sector - index * 128] = fat_sector
+            entries[difat - index * 128] = difat_sector
+        out += struct.pack("<128I", *entries)
+    out += struct.pack("<128I", added[-1], *([free] * 126), last_link)
+    struct.pack_into("<I", out, 44, fat_after)
+    struct.pack_into("<II", out, 68, difat, 1)
+    struct.pack_into(f"<{109 - fat_before}I", out, 76 + 4 * fat_before, *added[:-1])
+    return bytes(out)
+
+
+@pytest.mark.parametrize("last_link", [0xFFFFFFFE, 0xFFFFFFFF])
+def test_a_difat_chain_may_end_with_endofchain_or_freesect(last_link):
+    # MS-CFB ends the DIFAT chain with ENDOFCHAIN; saved drawings large enough
+    # to need a DIFAT sector have been seen to end it with FREESECT.
+    small = MPZ.read_bytes()
+    large = grown_past_the_header_fat(small, last_link)
+    assert len(large) > 109 * 128 * 512 + 512
+    expected = best_effort.read(small)
+    drawing = best_effort.read(large)
+    assert drawing.format == "mpz"
+    assert drawing.entities == expected.entities
+    assert drawing.payload_sha256 == expected.payload_sha256
+    assert drawing.report == expected.report
+    info = ez.raw.inspect(large)
+    assert info.format == "mpz" and info.file_size == len(large)
+    assert info.read_payload() == PAYLOAD.read_bytes()
+    assert ez.raw.inspect_cfb(large).entries == ez.raw.inspect_cfb(small).entries
+    # A chain that goes on to a sector the file does not have is still refused.
+    broken = bytearray(large)
+    struct.pack_into("<I", broken, len(broken) - 4, 0x00FFFFFF)
+    with pytest.raises(ez.InvalidFormatError, match="outside the file"):
+        best_effort.read(bytes(broken))
 
 
 def test_pasted_objects_come_with_what_the_file_keeps_of_them():
